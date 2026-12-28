@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>布偶猫梳毛 · Ragdoll Cat Grooming</title>
+<meta name="description" content="右手顺毛，左手哄猫。在它翻脸之前把毛梳完！">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M5 4l8 6h6l8-6-1 15a10 9 0 0 1-20 0z' fill='%235B4038'/%3E%3Ccircle cx='11' cy='17' r='3' fill='%234AA8EE'/%3E%3Ccircle cx='21' cy='17' r='3' fill='%234AA8EE'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="./style.css">
+</head>
+<body data-state="menu" data-mode="full">
+<canvas id="stage" aria-label="布偶猫梳毛游戏画面"></canvas>
+
+<header class="top">
+  <div class="modes" role="group" aria-label="游玩模式">
+    <button id="mode-full" type="button" aria-pressed="true">完整梳毛挑战</button>
+    <button id="mode-feel" type="button" aria-pressed="false">手感试玩（仅右手）</button>
+  </div>
+  <div class="hud" id="hud">
+    <div class="patience" id="patience"><span>耐心</span><div class="bar"><i id="patience-fill"></i><b title="高于这条线，压低猫条就肯翻肚皮"></b></div></div>
+    <div class="total"><span>梳毛进度</span><div class="bar"><i id="total-fill"></i></div><strong id="total">0%</strong></div>
+    <div class="zones" id="zones"></div>
+  </div>
+  <div class="tools">
+    <button id="mute" type="button" aria-pressed="false"><span id="mute-label">音效开</span><kbd>M</kbd></button>
+    <button id="restart" type="button">重开<kbd>R</kbd></button>
+  </div>
+</header>
+
+<p class="coach" id="coach" aria-live="polite"></p>
+
+<footer class="keys" id="keys">
+  <div class="left-hand">
+    <div class="wasd">
+      <kbd data-key="W">W</kbd><kbd data-key="A">A</kbd><kbd data-key="S">S</kbd><kbd data-key="D">D</kbd>
+    </div>
+    <div class="space-wrap">
+      <div class="hand-mode" id="hand-mode"><span data-m="scratch">挠痒</span><span data-m="treat">猫条</span></div>
+      <kbd class="space" data-key="Space">Space 切换</kbd>
+    </div>
+  </div>
+  <div class="right-hand">
+    <svg viewBox="0 0 40 54" width="34" height="46" aria-hidden="true"><rect x="3" y="3" width="34" height="48" rx="17" class="m-body"/><path d="M20 3v20H3v-3A17 17 0 0 1 20 3z" class="m-left" id="mouse-left"/><path d="M3 23h34M20 3v20" class="m-line"/></svg>
+    <span>按住，从头往尾刷<br><b>抬手“啵！”</b></span>
+  </div>
+  <div class="feel-tools">
+    <button id="turn" type="button">让猫转身</button>
+    <button id="mess" type="button">重新弄乱</button>
+  </div>
+</footer>
+
+<section class="card start" id="start">
+  <h1>布偶猫梳毛</h1>
+  <p class="lead">在它翻脸之前，把一身乱毛梳完！</p>
+  <ul>
+    <li><kbd>鼠标</kbd><span><b>从头往尾</b>按住刷，抬手“啵！”。刷反了它会生气</span></li>
+    <li><kbd>WASD</kbd><span>看猫把头往哪边拱，就<b>挠哪边</b>，耐心会回升</span></li>
+    <li><kbd>Space</kbd><span>换成<b>猫条</b>勾它转身、抬头、翻肚皮。这时没人哄它，耐心会掉</span></li>
+  </ul>
+  <button class="primary" id="go" type="button">开始梳毛</button>
+</section>
+
+<section class="card result" id="result" hidden>
+  <h2 id="r-title"></h2>
+  <p class="lead" id="r-line"></p>
+  <div class="photos" id="r-photos">
+    <figure><canvas id="photo-r"></canvas><figcaption>右侧身</figcaption></figure>
+    <figure><canvas id="photo-l"></canvas><figcaption>左侧身</figcaption></figure>
+  </div>
+  <dl id="r-stats"></dl>
+  <button class="primary" id="again" type="button">再来一局<kbd>R</kbd></button>
+</section>
+
+<noscript>这个游戏需要启用 JavaScript。</noscript>
+<script defer src="./src/config.js"></script>
+<script defer src="./src/fur.js"></script>
+<script defer src="./src/cat.js"></script>
+<script defer src="./src/audio.js"></script>
+<script defer src="./src/fx.js"></script>
+<script defer src="./src/game.js"></script>
+<script defer src="./src/draw-props.js"></script>
+<script defer src="./src/draw-cat.js"></script>
+<script defer src="./src/renderer.js"></script>
+<script defer src="./src/main.js"></script>
+</body>
+</html>

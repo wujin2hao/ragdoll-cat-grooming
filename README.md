@@ -13,6 +13,23 @@
   - **拿猫条**：`A/D` 勾猫左右转身露毛、`W` 勾抬头露大围脖、`S` 压低诱猫（耐心高时翻倒露肚皮）。
 - **`R` 键**：一键秒重开。
 
+## 本地运行与结构
+
+双击 `index.html` 就能玩，不需要构建，也没有任何外部依赖。
+
+| 文件 | 职责 |
+|---|---|
+| `src/config.js` | **全部手感与平衡参数**，调手感只改这里 |
+| `src/fur.js` | 四个梳毛区的毛簇与毛流方向 |
+| `src/cat.js` | 猫的姿态（先转头再转身）、情绪与表情 |
+| `src/game.js` | 刷毛判定、左手、耐心、胜负，不依赖 DOM |
+| `src/audio.js` | Web Audio 程序化音效 |
+| `src/fx.js` | 粒子与飞行毛团 |
+| `src/draw-cat.js` / `draw-props.js` / `renderer.js` | Canvas 绘制 |
+| `src/main.js` | 输入绑定、HUD 与主循环 |
+
+自检：`node tests/logic.test.js`（无需安装任何东西）。浏览器测试 `tests/page.test.js` 和出图脚本 `tests/shots.js` 需要的开发依赖写在各自文件开头。
+
 ## 设计文档归档（`docs/`）
 
 - [00_布偶猫梳毛_核心设计案（收敛版）.md](./docs/00_布偶猫梳毛_核心设计案（收敛版）.md)
