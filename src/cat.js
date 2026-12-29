@@ -1,7 +1,7 @@
 /* 猫：姿态状态机（先转头、再转身）、情绪、表情参数。纯逻辑，不碰 DOM / Canvas。 */
 (function (RG) {
   'use strict';
-  const U = RG.U, C = RG.CFG, S = RG.Spring;
+  const U = RG.U, C = RG.CFG, S = RG.Spring, V = RG.V, M = RG.M, R = RG.Rig;
 
   const DIR = RG.DIR = { W: [0, -1], S: [0, 1], A: [-1, 0], D: [1, 0] };
   const HOME = { facing: -1, pose: 'side' }; // 默认：猫头朝左
@@ -26,11 +26,15 @@
       this.time = 0; this.blink = 2; this.earTwitch = 0; this.tailPhase = 0;
       this.ears = 0; this.puff = 0;
       this.sq = new S(0, 260, 13);          // 全身挤压回弹
-      this.hx = new S(-205, 170, 19); this.hy = new S(-252, 170, 19);
-      this.roll = new S(0, 140, 15); this.yaw = new S(-0.4, 150, 19); this.pitch = new S(0, 150, 19);
+      this.ox = new S(0, 170, 19); this.oy = new S(0, 170, 19); // 头在屏幕平面内的弹性偏移（设计像素）
+      this.roll = new S(0, 140, 15); this.yaw = new S(-0.44, 150, 19); this.pitch = new S(0, 150, 19);
       this.face = { open: 1, happy: 0, angry: 0, lid: 0, pupil: 0.6, lx: 0, ly: 0, mouth: 'smile' };
       this.events = [];
+      this.solve();
     }
+
+    // 由当前状态解出各部件矩阵；拾取和渲染都只读它
+    solve() { this.rig = R.solvePose(this); this.hs = R.project(this.rig.headPos); }
 
     emit(type, data) { this.events.push(Object.assign({ type }, data)); }
     get isHome() { return this.facing === HOME.facing && this.pose === 'side'; }
@@ -111,35 +115,35 @@
       return this.pose === 'up' ? [this.zones.ruff, flank] : [flank];
     }
 
-    // 围脖随抬头展开；渲染与命中检测共用，保证所见即所刷
-    ruffXY(t) {
-      const e = RG.GEOM.ruff, k = 0.80 + 0.22 * this.up;
-      return [e.x + (t.x - e.x) * k, e.y + (t.y - e.y) * k - 26 * this.up];
+    /* 设计坐标处的毛。只看最近的可见表面：头 / 耳 / 尾 / 腿挡住就是挡住，绝不穿到背后。
+     * zone 为 null 表示这里刷不到毛；flow 是世界空间、位于切平面内的毛流单位向量。 */
+    sample(x, y) {
+      const hit = R.pick(this.rig, x, y);
+      if (!hit) return null;
+      hit.zone = null; hit.dist = 1e9;
+      if (hit.part !== 'torso') return hit;
+      let best = null;
+      for (const id of RG.ZONES) for (const t of this.zones[id].tufts) {
+        const d = V.dist(t.p, hit.local);
+        if (d < hit.dist && V.dot(t.n, hit.ln) > 0.2) { hit.dist = d; best = t; }
+      }
+      if (!best) return hit;
+      const z = this.zones[best.zone];
+      if (hit.dist < C.brush.touch && this.activeZones().includes(z)) {
+        hit.zone = z;
+        hit.flow = V.tangent(M.dir(this.rig.torso, best.f), hit.n);
+      }
+      return hit;
     }
 
-    toLocal(wx, wy) { return [(wx - this.x) * -this.facing, wy - this.y]; }
-
-    // 世界坐标处的毛：最近毛簇、区域、世界毛流方向
-    sample(wx, wy) {
-      const [x, y] = this.toLocal(wx, wy);
-      let best = null, bd = 1e9, bz = null;
-      for (const z of this.activeZones())
-        for (const t of z.tufts) {
-          const p = z.id === 'ruff' ? this.ruffXY(t) : [t.x, t.y];
-          const d = Math.hypot(p[0] - x, p[1] - y);
-          if (d < bd) { bd = d; best = t; bz = z; }
-        }
-      return { dist: bd, zone: bz, fx: best.fx * -this.facing, fy: best.fy };
-    }
-
-    eachNear(wx, wy, R, zoneOnly, fn) {
-      const [x, y] = this.toLocal(wx, wy);
+    // 沿表面影响半径内的毛簇；法线夹角过滤防止跨曲面误伤
+    eachNear(hit, rad, zoneOnly, fn) {
+      if (!hit || !hit.local) return;
       for (const z of this.activeZones()) {
         if (zoneOnly && z !== zoneOnly) continue;
         for (const t of z.tufts) {
-          const p = z.id === 'ruff' ? this.ruffXY(t) : [t.x, t.y];
-          const d2 = ((p[0] - x) ** 2 + (p[1] - y) ** 2) / (R * R);
-          if (d2 < 1) fn(t, 1 - d2, z);
+          const d = V.dist(t.p, hit.local) / rad;
+          if (d < 1 && V.dot(t.n, hit.ln) > 0.2) fn(t, 1 - d * d, z);
         }
       }
     }
@@ -149,10 +153,10 @@
     }
 
     // 顺毛滑过 d 像素，返回梳下来的毛量
-    groom(wx, wy, d, zone) {
+    groom(hit, d, zone) {
       const B = C.brush;
       let sum = 0;
-      this.eachNear(wx, wy, B.radius, zone, (t, w, z) => {
+      this.eachNear(hit, B.radius, zone, (t, w, z) => {
         t.br = Math.max(0, t.br - d * w * 0.03);
         t.shine = Math.min(1, t.shine + d * w * 0.02);
         if (t.g >= 1) return;
@@ -166,8 +170,8 @@
     }
 
     // 逆毛滑过 d 像素：局部炸起；已经完工的区域只炸一下，不会倒退
-    ruffle(wx, wy, d) {
-      this.eachNear(wx, wy, C.brush.radius, null, (t, w, z) => {
+    ruffle(hit, d) {
+      this.eachNear(hit, C.brush.radius, null, (t, w, z) => {
         t.br = Math.min(1, t.br + d * w * 0.022);
         t.shine = 0;
         if (!z.done) t.g = Math.max(0, t.g - d * w * 0.0011);
@@ -212,13 +216,14 @@
         if (t.shine > 0) t.shine = Math.max(0, t.shine - dt * 0.9);
         t.press *= Math.exp(-dt * 14);
       }
-      if (env.comb.down && !this.turning)
-        this.eachNear(env.comb.x, env.comb.y, C.brush.radius * 1.15, null, (t, w) => { t.press = Math.max(t.press, w); });
+      if (env.comb.down && env.comb.onFur && !this.turning)
+        this.eachNear(env.comb.hit, C.brush.radius * 1.15, null, (t, w) => { t.press = Math.max(t.press, w); });
 
       this.anger = Math.max(0, this.anger - dt * 0.75);
       this.sq.step(dt);
       this.updateMood(dt, env);
       this.updateHead(dt, env);
+      this.solve();
     }
 
     updateWant(dt, env) {
@@ -260,7 +265,7 @@
       let open = 1, happy = 0, angry = p < 0.35 ? (0.35 - p) * 1.6 : 0, lid = p < 0.6 ? (0.6 - p) * 0.35 : 0;
       let pupil = 0.58, lx = this.facing * 0.25, ly = 0, mouth = 'smile';
       const look = (x, y, s) => {
-        const dx = x - this.x - this.hx.x, dy = y - this.y - this.hy.x, m = Math.hypot(dx, dy) || 1;
+        const dx = x - this.hs[0], dy = y - this.hs[1], m = Math.hypot(dx, dy) || 1;
         lx = dx / m * s; ly = dy / m * s;
       };
       if (env.won) {
@@ -275,7 +280,7 @@
         happy = 1; mouth = 'bliss';
       } else if (this.disdain > 0.4) {
         const d = DIR[this.want];
-        lid = 0.5; lx = -(env.hand.x < this.x + this.hx.x ? -1 : 1) * 0.9; ly = -0.5 + d[1] * 0.1;
+        lid = 0.5; lx = -(env.hand.x < this.hs[0] ? -1 : 1) * 0.9; ly = -0.5 + d[1] * 0.1;
         pupil = 0.42; angry = 0; mouth = 'flat';
       } else if (this.focus > 0.4) {
         look(env.hand.x, env.hand.y, 1);
@@ -296,40 +301,42 @@
     }
 
     updateHead(dt, env) {
-      const t = this.time, side = this.turn;
+      const t = this.time;
       const tp = this.tr && this.tr.phase === 'move' ? this.tr.to.pose : this.pose;
-      let x = side * 205, y = -252 + Math.sin(t * 1.7) * 2.2, roll = 0, yaw = this.facing * 0.42, pitch = 0;
+      // 身体偏 55°，头单独回转看镜头，只留约 25° 侧脸
+      let x = 0, y = Math.sin(t * 1.7) * 2.2, roll = 0, yaw = this.facing * 0.44, pitch = 0;
 
-      if (tp === 'up') { y -= 66; x -= side * 10; pitch = -0.9; roll = this.facing * -0.1; }
-      if (tp === 'crouch') { y += 58; x += side * 16; pitch = 0.35; }
-      if (tp === 'belly') { x = side * 236; y = -98; roll = this.facing * 0.72; yaw = this.facing * -0.15; }
+      if (tp === 'up') { pitch = -0.42; roll = this.facing * -0.08; }
+      if (tp === 'crouch') pitch = 0.12;
+      if (tp === 'belly') { roll = this.facing * 0.62; yaw = this.facing * 0.1; pitch = -0.1; }
 
       if (this.telegraphing) { // 先转头
         const to = this.tr.to, k = U.clamp01(this.tr.t / 0.16);
-        if (to.facing !== this.facing) { yaw = to.facing * 1.05 * k; x += to.facing * 42 * k; y -= 6 * k; roll += to.facing * 0.10 * k; }
-        else if (to.pose === 'side') { yaw = this.facing * -0.5; y += this.pose === 'up' ? 22 : -10; }
-        else if (to.pose === 'up') { pitch = -0.7; y -= 18; }
-        else { pitch = 0.6; y += 20; }
+        if (to.facing !== this.facing) { yaw = to.facing * 1.05 * k; x += to.facing * 46 * k; y -= 8 * k; roll += to.facing * 0.10 * k; }
+        else if (to.pose === 'side') { yaw = this.facing * -0.4; y += this.pose === 'up' ? 22 : -10; }
+        else if (to.pose === 'up') { pitch = -0.35; y -= 18; }
+        else { pitch = 0.35; y += 18; }
       }
       if (this.lean > 0.01) { // 把头往想被挠的方向拱、蹭
         const d = DIR[this.want], l = this.lean, rub = Math.sin(t * 5.4) * 6;
         x += (d[0] * 27 + (d[0] ? 0 : rub)) * l;
         y += (d[1] * (d[1] < 0 ? 24 : 18) + (d[0] ? rub * 0.8 : 0)) * l;
         roll += (d[0] * 0.20 + (d[0] ? 0 : rub * 0.012)) * l;
-        yaw += d[0] * 0.35 * l; pitch += d[1] * (d[1] < 0 ? 0.35 : -0.75) * l;
+        yaw += d[0] * 0.35 * l; pitch += d[1] * (d[1] < 0 ? 0.3 : -0.45) * l;
       }
       if (this.bliss > 0.05) { x += Math.sin(t * 74) * 1.1 * this.bliss; y += Math.sin(t * 61) * 0.9 * this.bliss; }
       if (this.focus > 0.05 && !this.tr && tp !== 'belly') {
-        const dx = env.hand.x - this.x - x;
+        const dx = env.hand.x - this.hs[0];
         x += U.clamp(dx * 0.10, -18, 18) * this.focus; yaw += U.clamp(dx / 260, -0.6, 0.6) * this.focus;
       }
       if (this.anger > 0.12 && !env.scripted) { // 回头瞪梳子
-        const dx = env.comb.x - this.x - x;
-        yaw = U.clamp(dx / 180, -1, 1); roll -= yaw * 0.08; y -= 8 * this.anger;
+        const dx = env.comb.x - this.hs[0];
+        yaw = U.clamp(dx / 200, -0.95, 0.95); roll -= yaw * 0.08; y -= 8 * this.anger;
         x += Math.sin(t * 50) * 1.6 * this.anger;
       }
-      this.hx.to = x; this.hy.to = y; this.roll.to = roll; this.yaw.to = yaw; this.pitch.to = pitch;
-      for (const s of [this.hx, this.hy, this.roll, this.yaw, this.pitch]) s.step(dt);
+      yaw = U.clamp(yaw, -1.05, 1.05); if (!this.telegraphing && this.anger <= 0.12) yaw = U.clamp(yaw, -0.72, 0.72); // 脸始终读得到
+      this.ox.to = x; this.oy.to = y; this.roll.to = roll; this.yaw.to = yaw; this.pitch.to = pitch;
+      for (const s of [this.ox, this.oy, this.roll, this.yaw, this.pitch]) s.step(dt);
     }
   };
 })(globalThis.RG = globalThis.RG || {});

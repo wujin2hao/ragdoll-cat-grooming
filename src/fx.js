@@ -1,13 +1,17 @@
-/* 粒子与飞行毛团。只管数据推进，绘制在 renderer.js。 */
+/* 粒子与飞行毛团。只管数据推进，绘制在 props3d.js。
+ * 位置 = 设计坐标 (x, y) + 视深 z，由视图换算成世界坐标。 */
 (function (RG) {
   'use strict';
-  const U = RG.U;
+  const U = RG.U, FRONT = RG.Rig.cam.dist - 2.6; // 默认视深：在猫的前面
 
   RG.FX = class {
     constructor() { this.clear(); }
-    clear() { this.parts = []; this.balls = []; this.texts = []; this.shake = 0; this.flash = 0; }
+    clear() { this.parts = []; this.balls = []; this.texts = []; this.shake = 0; this.flash = 0; this.z = FRONT; }
 
-    add(p) { if (this.parts.length < 420) this.parts.push(Object.assign({ t: 0, rot: 0, vr: 0, g: 0, drag: 1 }, p)); }
+    // 之后产生的特效贴着哪个视深；不传则回到默认
+    at(z) { this.z = z === undefined ? FRONT : z; return this; }
+
+    add(p) { if (this.parts.length < 420) this.parts.push(Object.assign({ t: 0, z: this.z, rot: 0, vr: 0, g: 0, drag: 1 }, p)); }
 
     // 滑动时飘起的细毛
     hair(x, y, dx, dy) {
@@ -52,9 +56,9 @@
     text(str, x, y, color, size) { this.texts.push({ str, x, y, color, size: size || 30, t: 0, life: 0.85, rot: U.rand(-0.16, 0.16) }); }
 
     // 毛团抛物线入篮
-    throwBall(x, y, tx, ty, size, onLand) {
+    throwBall(x, y, tx, ty, size, onLand, tz) {
       this.balls.push({
-        x0: x, y0: y, x1: tx, y1: ty, x, y, size, t: 0,
+        x0: x, y0: y, x1: tx, y1: ty, x, y, z0: this.z, z1: tz || FRONT, z: this.z, size, t: 0,
         dur: 0.46 + Math.abs(tx - x) / 3600, arc: 150 + Math.abs(tx - x) * 0.16,
         rot: 0, seed: (Math.random() * 40) | 0, onLand
       });
@@ -78,6 +82,7 @@
         const k = U.clamp01(b.t / b.dur);
         b.x = U.lerp(b.x0, b.x1, k);
         b.y = U.lerp(b.y0, b.y1, k * k * 0.6 + k * 0.4) - Math.sin(k * Math.PI) * b.arc;
+        b.z = U.lerp(b.z0, b.z1, k);
         b.rot += dt * 9;
         if (k >= 1) landed.push(b);
       }

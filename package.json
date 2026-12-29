@@ -1,0 +1,17 @@
+{
+  "name": "ragdoll-cat-grooming",
+  "private": true,
+  "description": "布偶猫梳毛。游戏本体零依赖、零构建；这里只有开发工具。",
+  "scripts": {
+    "vendor": "esbuild tools/three-entry.js --bundle --minify --format=iife --global-name=THREE --legal-comments=inline --outfile=vendor/three.iife.js",
+    "test": "node tests/logic.test.js",
+    "test:page": "node tests/page.test.js",
+    "shots": "node tests/shots.js",
+    "perf": "node tests/perf.js"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "playwright-core": "1.66.1",
+    "three": "0.188.0"
+  }
+}

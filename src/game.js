@@ -1,7 +1,10 @@
 /* 游戏核心：输入 -> 刷毛判定 / 左手 / 耐心 / 胜负。不依赖 DOM，可在 node 里直接跑。 */
 (function (RG) {
   'use strict';
-  const U = RG.U, C = RG.CFG, DIR = RG.DIR, S = RG.Spring;
+  const U = RG.U, C = RG.CFG, DIR = RG.DIR, S = RG.Spring, V = RG.V, R = RG.Rig;
+  // 篮子放在地面上：由屏幕位置反求视深，逻辑和视图共用
+  const br = R.ray(C.basket.x, C.basket.y + 18);
+  RG.BASKET_DEPTH = -br.o[1] / br.d[1];
   const NOOP_AUDIO = new Proxy({}, { get: () => () => {} });
 
   RG.Game = class {
@@ -21,13 +24,13 @@
       this.cat.reset();
       this.cat.manual = this.mode === 'feel';
       this.fx.clear();
-      this.comb = { x: this.input.x, y: this.input.y, down: false, onFur: false, tilt: 0, lift: new S(0, 420, 20), jit: 0, load: 0, gone: null };
+      this.comb = { x: this.input.x, y: this.input.y, down: false, onFur: false, tilt: 0, lift: new S(0, 420, 20), jit: 0, load: 0, gone: null, hit: null };
       this.stroke = null;
       this.rev = 0; this.revFlag = 0;
       this.kind = 'none'; this.speed = 0;
       this.basket = { fur: 0, r: new S(16, 320, 13), hidden: false };
-      this.furMax = this.cat.zones.right.tufts.length * 2 + this.cat.zones.ruff.tufts.length +
-        this.cat.zones.belly.tufts.length * C.brush.bellyBonus * C.brush.bellyBonus;
+      // 全部梳顺能收获的毛量：每簇恰好计 1，肚皮按收获倍率（梳顺倍率只影响快慢，不影响总量）
+      this.furMax = RG.ZONES.reduce((s, id) => s + this.cat.zones[id].tufts.length * (id === 'belly' ? C.brush.bellyBonus : 1), 0);
       this.chain = 0; this.chainT = 0;
       this.stats = { time: 0, slips: 0, pops: 0, clean: 0 };
       this.winPending = false; this.remess = null; this.heartT = 0; this.flags = {};
@@ -40,24 +43,28 @@
     setMode(m) { this.mode = m; this.reset('play'); }
 
     // ── 输入 ──────────────────────────────────────
-    pointer(x, y) { this.input.x = x; this.input.y = y; }
+    // 按住时记下指针真实走过的路径，梳子带着阻尼沿它追，快甩也不会抄近路
+    pointer(x, y) { this.input.x = x; this.input.y = y; if (this.comb.down && this.stroke) this.stroke.path.push([x, y]); }
 
     press() {
       if (this.state !== 'play' || this.comb.down || this.comb.gone) return;
       const c = this.comb;
       c.x = this.input.x; c.y = this.input.y;
       c.down = true; c.lift.to = -1;
-      this.stroke = { dist: 0, gained: 0, dx: 0, dy: 0, zone: null };
+      this.stroke = { dist: 0, gained: 0, dx: 0, dy: 0, zone: null, prev: null, path: [] };
       this.cat.beginStroke();
-      c.onFur = this.cat.sample(c.x, c.y).dist < C.brush.touch;
-      if (c.onFur) { this.audio.press(); this.cat.sq.v -= 0.7; }
+      this.touch();
+      if (c.onFur) {
+        if (c.hit.cos >= C.brush.grazing) this.stroke.prev = c.hit.t;
+        this.audio.press(); this.cat.sq.v -= 0.7;
+      }
     }
 
     release() {
       const c = this.comb, s = this.stroke;
       if (!c.down) return;
-      // 甩得很快就抬手时，阻尼还没追上鼠标：把剩下的一小段补算，不吞玩家的操作
-      if (this.kind !== 'reverse') this.slide(this.input.x - c.x, this.input.y - c.y);
+      // 甩得很快就抬手时，阻尼还没追上鼠标：沿真实路径补完剩下的一段。顺毛不吞笔，逆毛也不免罚
+      this.follow(1);
       c.down = false; c.onFur = false; c.lift.to = 0; c.lift.v = 13;
       this.stroke = null; this.kind = 'none';
       this.finishStroke(s);
@@ -84,7 +91,28 @@
       this.remess = null; this.audio.whoosh();
     }
 
+    // 梳子当前压着什么：每步结束后用最新姿态重采样一次
+    touch() {
+      const c = this.comb;
+      c.hit = c.gone ? null : this.cat.sample(c.x, c.y);
+      c.onFur = !!(c.hit && c.hit.zone) && !this.cat.turning;
+    }
+
     // ── 刷毛：沿梳子实际走过的路径逐段判定 ──────────
+    // 距离按设计像素累计（与 DPR、缩放、帧率无关），方向在表面切平面里比较
+    // 沿指针路径走完剩余长度的 k 倍，返回剩余长度
+    follow(k) {
+      const c = this.comb, path = this.stroke.path; let rem = 0, x = c.x, y = c.y;
+      for (const p of path) { rem += Math.hypot(p[0] - x, p[1] - y); x = p[0]; y = p[1]; }
+      let go = rem * k;
+      while (path.length && (go > 0 || k === 1)) {
+        const dx = path[0][0] - c.x, dy = path[0][1] - c.y, d = Math.hypot(dx, dy);
+        if (d <= go + 1e-6 || k === 1) { this.slide(dx, dy); c.x = path[0][0]; c.y = path[0][1]; path.shift(); go -= d; }
+        else { this.slide(dx / d * go, dy / d * go); go = 0; }
+      }
+      return rem;
+    }
+
     slide(mx, my) {
       const d = Math.hypot(mx, my);
       if (d < 0.01) return;
@@ -93,25 +121,32 @@
     }
 
     slideStep(dx, dy, d) {
-      const c = this.comb, s = this.stroke, cat = this.cat, F = C.flow;
+      const c = this.comb, s = this.stroke, cat = this.cat, F = C.flow, B = C.brush;
       c.x += dx; c.y += dy;
-      // 笔画方向取最近十几像素的平滑值，手抖不会误判
+      const m = c.hit = cat.sample(c.x, c.y);
+      c.onFur = !!(m && m.zone) && !cat.turning;
+      // 断触 / 掠射 / 遮挡 / 转身：零收益零惩罚，只清方向历史。已有的逆毛累计不清，防止蹭边重刷宽限
+      const broken = () => { s.prev = null; s.dx = s.dy = 0; this.kind = 'none'; };
+      if (!c.onFur || !m.flow || m.cos < B.grazing) return broken();
+      const fresh = s.prev === null || Math.abs(m.t - s.prev) > B.jump;
+      if (fresh) { broken(); s.prev = m.t; return; } // 重新接触的第一点只建基准，不跨空隙补算
+      s.prev = m.t;
+      // 笔画方向统一在屏幕坐标里平滑（约十几像素），再投到当前切平面，不混用不同切平面的向量
       const k = 1 - Math.exp(-d / 13);
       s.dx = U.lerp(s.dx, dx / d, k); s.dy = U.lerp(s.dy, dy / d, k);
-      const m = cat.sample(c.x, c.y);
-      c.onFur = m.dist < C.brush.touch;
-      if (!c.onFur || cat.turning) { this.kind = 'none'; return; }
-
-      const len = Math.hypot(s.dx, s.dy) || 1, dot = (s.dx * m.fx + s.dy * m.fy) / len;
+      const len = Math.hypot(s.dx, s.dy);
+      const dir = len > 1e-3 ? R.screenToTangent(m, c.x, c.y, s.dx / len, s.dy / len) : null;
+      if (!dir) { this.kind = 'side'; return; }
+      const dot = V.dot(dir, m.flow);
       if (dot > F.dot) {
         this.kind = 'smooth';
-        const got = cat.groom(c.x, c.y, d, m.zone);
+        const got = cat.groom(m, d, m.zone);
         s.dist += d; s.gained += got; s.zone = m.zone;
         this.rev = Math.max(0, this.rev - d * 1.2);
-        if (Math.random() < Math.min(got * 1.6, 0.3)) this.fx.hair(c.x, c.y, dx / d, dy / d);
+        if (Math.random() < Math.min(got * 1.6, 0.3)) this.fx.at(m.t - 0.35).hair(c.x, c.y, dx / d, dy / d);
       } else if (dot < -F.dot) {
         this.kind = 'reverse';
-        cat.ruffle(c.x, c.y, d);
+        cat.ruffle(m, d);
         this.rev = Math.min(F.grace + F.ramp * 1.3, this.rev + d);
         cat.anger = Math.max(cat.anger, U.clamp01(0.2 + this.rev / F.hiss * 0.8));
         c.jit = 1; this.chain = 0;
@@ -124,7 +159,7 @@
     }
 
     reactReverse() {
-      const hx = this.cat.x + this.cat.hx.x, hy = this.cat.y + this.cat.hy.x - 130, F = C.flow;
+      const hx = this.cat.hs[0], hy = this.cat.hs[1] - 130, F = C.flow;
       if (this.revFlag < 1 && this.rev > 16) { this.revFlag = 1; this.audio.growl(); this.fx.text('唔…', hx, hy, '#8A5A44', 30); }
       if (this.revFlag < 2 && this.rev > F.grace) { this.revFlag = 2; this.stats.slips++; }
       if (this.revFlag < 3 && this.rev > F.hiss) {
@@ -150,16 +185,17 @@
     }
 
     zoneCenter(id) {
-      const p = id === 'belly' ? [24, -98] : id === 'ruff' ? [-196, -140] : [60, -140];
-      return [this.cat.x + p[0] * -this.cat.facing, this.cat.y + p[1]];
+      const ts = this.cat.zones[id].tufts, p = ts.reduce((a, t) => V.add(a, t.p, 1 / ts.length), [0, 0, 0]);
+      return R.project(RG.M.point(this.cat.rig.torso, p));
     }
 
     pop(x, y, gained) {
+      const fur = this.comb.hit ? this.comb.hit.t - 0.35 : undefined;
       const size = U.clamp01(gained / 11);
       this.stats.pops++;
       this.audio.pop(this.chain, size);
       this.chain++; this.chainT = 1.2;
-      this.fx.popBurst(x, y, size);
+      this.fx.at(fur).popBurst(x, y, size);
       this.cat.sq.v += 1 + size * 1.6;
       const B = C.basket;
       this.fx.throwBall(x, y, B.x + U.rand(-14, 14), B.y - 62, 0.35 + size * 0.65, () => {
@@ -168,7 +204,8 @@
         this.basket.r.v += 90 + size * 120;
         this.audio.land(size);
         if (this.winPending && this.state === 'play' && !this.fx.balls.length) this.win();
-      });
+      }, RG.BASKET_DEPTH);
+      this.fx.at();
     }
     // 总进度：HUD 与结算共用，四个区各占一份
     total() {
@@ -192,6 +229,7 @@
         hand: { x: this.hand.x.x, y: this.hand.y.x },
         calm: this.state === 'menu' || !full, scripted: this.state === 'win' || this.state === 'lose', won: this.state === 'win'
       });
+      if (play) this.touch();
       this.updateHand(dt, dir, treat);
       this.handleCatEvents();
 
@@ -223,7 +261,7 @@
       const k = 1 - Math.exp(-follow * dt), mx = (this.input.x - c.x) * k, my = (this.input.y - c.y) * k;
       const px = c.x, py = c.y;
       if (c.down) {
-        if (Math.hypot(mx, my) > 0.05) this.slide(mx, my); else this.kind = c.onFur ? 'side' : 'none';
+        if (this.follow(k) <= 0.05) this.kind = c.onFur ? 'side' : 'none';
         c.load = U.damp(c.load, U.clamp01(this.stroke.gained / 11), 14, dt);
       } else { c.x += mx; c.y += my; }
       const sp = Math.hypot(c.x - px, c.y - py) / dt;
@@ -233,16 +271,16 @@
     }
 
     updateHand(dt, dir, treat) {
-      const h = this.hand, cat = this.cat, hx = cat.x + cat.hx.x, hy = cat.y + cat.hy.x;
+      const h = this.hand, cat = this.cat, hx = cat.hs[0], hy = cat.hs[1];
       const f = cat.turn < 0 ? -1 : 1;
-      let x = hx + f * 176, y = hy - 74;
+      let x = hx + f * 198, y = hy - 62;
       if (dir && !treat) {
         const d = DIR[dir];
-        x = hx + d[0] * 142; y = hy + (d[1] < 0 ? -128 : d[1] * 112) + (d[0] ? 14 : 0);
+        x = hx + d[0] * 158; y = hy + (d[1] < 0 ? -132 : d[1] * 128) + (d[0] ? 14 : 0);
       } else if (dir) {
-        if (dir === 'A' || dir === 'D') { x = cat.x + DIR[dir][0] * 420; y = cat.y - 262; }
-        else if (dir === 'W') { x = cat.x + f * 345; y = cat.y - 468; }
-        else { x = cat.x + f * 445; y = cat.y - 62; }
+        if (dir === 'A' || dir === 'D') { x = cat.x + DIR[dir][0] * 478; y = cat.y - 240; }
+        else if (dir === 'W') { x = cat.x + f * 372; y = cat.y - 440; }
+        else { x = hx + f * 284; y = hy + 98; } // 从嘴的外侧递过来，不搭在眼睛上
       } else y += Math.sin(cat.time * 2.1) * 6;
       h.x.to = U.clamp(x, 70, C.stage.w - 70); h.y.to = U.clamp(y, 92, 650);
       h.x.step(dt); h.y.step(dt);
@@ -295,11 +333,12 @@
       cat.anger = 0;
       if (T > 0.75 && !this.flags.fly) {
         this.flags.fly = true; this.basket.hidden = true;
-        this.fx.throwBall(C.basket.x, C.basket.y - 60, cat.x, cat.y - 372, 1.9, () => {
+        this.fx.at(RG.BASKET_DEPTH).throwBall(C.basket.x, C.basket.y - 60, cat.hs[0], cat.hs[1] - 120, 1.9, () => {
           this.hatS = new S(0, 260, 11); this.hatS.to = 1;
           this.audio.pop(5, 0.2); this.audio.zone();
-          this.fx.spark(cat.x, cat.y - 380, 22, 460);
-        });
+          this.fx.spark(cat.hs[0], cat.hs[1] - 120, 22, 460);
+        }, cat.hs[2] - 0.3);
+        this.fx.at();
       }
       if (this.hatS && this.flags.fly) cat.hat = this.hatS.step(dt);
       if (T > 1.4 && (this.heartT -= dt) <= 0) { this.heartT = 0.5; this.fx.heart(cat.x + U.rand(-150, 150), cat.y - 300); }
@@ -334,7 +373,7 @@
       if (T > 1.0) {
         if (!this.flags.sad) { this.flags.sad = true; this.audio.lose(); }
         cat.stand = U.damp(cat.stand, 1, 9, dt);
-        const v = U.clamp01((T - 1.2) / 0.35) * 340, w0 = cat.walk;
+        const v = U.clamp01((T - 1.2) / 0.35) * 440, w0 = cat.walk;
         cat.x += cat.facing * v * dt; cat.walk += v * dt / 40;
         if (Math.floor(w0 / Math.PI) !== Math.floor(cat.walk / Math.PI) && cat.x > -200 && cat.x < 1480) this.audio.step();
       }
