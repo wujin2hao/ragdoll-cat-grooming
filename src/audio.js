@@ -88,6 +88,12 @@
       this.raG.gain.setTargetAtTime(kind === 'reverse' ? 0.25 + v * 0.6 : 0, t, 0.02);
     }
 
+    // 立刻掐断所有持续音（失去画面时用），不等下一帧
+    hush() {
+      if (!this.ctx) return;
+      for (const g of [this.shG, this.shG2, this.raG, this.puG]) { g.gain.cancelScheduledValues(this.ctx.currentTime); g.gain.setValueAtTime(0, this.ctx.currentTime); }
+    }
+
     purr(level) { if (this.ready) this.puG.gain.setTargetAtTime(level * 0.5, this.ctx.currentTime, 0.12); }
 
     // 一次性音：带滑音的振荡器

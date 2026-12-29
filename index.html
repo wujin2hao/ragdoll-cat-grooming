@@ -71,16 +71,25 @@
   <button class="primary" id="again" type="button">再来一局<kbd>R</kbd></button>
 </section>
 
+<section class="card veil" id="veil" role="alert" hidden>
+  <h2 id="veil-title"></h2>
+  <p class="lead" id="veil-text"></p>
+  <button class="primary" id="veil-retry" type="button">重试</button>
+</section>
+
 <noscript>这个游戏需要启用 JavaScript。</noscript>
+<script defer src="./vendor/three.iife.js"></script>
 <script defer src="./src/config.js"></script>
+<script defer src="./src/rig.js"></script>
 <script defer src="./src/fur.js"></script>
 <script defer src="./src/cat.js"></script>
 <script defer src="./src/audio.js"></script>
 <script defer src="./src/fx.js"></script>
 <script defer src="./src/game.js"></script>
-<script defer src="./src/draw-props.js"></script>
-<script defer src="./src/draw-cat.js"></script>
-<script defer src="./src/renderer.js"></script>
+<script defer src="./src/fur3d.js"></script>
+<script defer src="./src/cat3d.js"></script>
+<script defer src="./src/props3d.js"></script>
+<script defer src="./src/view3d.js"></script>
 <script defer src="./src/main.js"></script>
 </body>
 </html>

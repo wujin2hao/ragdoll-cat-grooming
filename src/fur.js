@@ -1,129 +1,90 @@
-/* 毛簇数据：四个可梳区域的几何、毛流方向、梳顺 / 炸毛状态。
+/* 毛簇数据：四个可梳区域在躯干静止空间里的位置、法线、毛流，以及梳顺 / 炸毛状态。
  *
- * 坐标约定（canonical）：猫头朝左，原点在猫脚下正中，+x 指向尾巴，-y 向上。
- * 猫朝右时整体镜像。因此“从头往尾”在 canonical 里永远是 +x（围脖则是向下）。
+ * 唯一规则：从头往尾 = 静止空间 +X（臀部顺势下弯）；围脖 = 沿下巴往胸口向下。
  *
  * 区域命名沿用设计案口径，以屏幕为准：
- *   right —— 猫头在左、身体铺在屏幕右边时露出的那一侧（默认就能刷）
- *   left  —— 用猫条勾到右边后露出的那一侧
+ *   right —— 猫头在左、身体铺在屏幕右边时露出的那一侧（+Z，默认就能刷）
+ *   left  —— 用猫条勾到右边后露出的那一侧（-Z）
+ * 两侧是真实独立的两组毛簇，不镜像、不复用。
  */
 (function (RG) {
   'use strict';
-  const U = RG.U;
-
-  function spline(pts, steps) {
-    const out = [], n = pts.length;
-    for (let i = 0; i < n; i++) {
-      const a = pts[(i - 1 + n) % n], b = pts[i], c = pts[(i + 1) % n], d = pts[(i + 2) % n];
-      for (let s = 0; s < steps; s++) {
-        const t = s / steps, t2 = t * t, t3 = t2 * t;
-        const f = k => 0.5 * (2 * b[k] + (c[k] - a[k]) * t +
-          (2 * a[k] - 5 * b[k] + 4 * c[k] - d[k]) * t2 + (3 * b[k] - a[k] - 3 * c[k] + d[k]) * t3);
-        out.push([f(0), f(1)]);
-      }
-    }
-    return out;
-  }
-
-  function inside(poly, x, y) {
-    let r = false;
-    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-      const a = poly[i], b = poly[j];
-      if ((a[1] > y) !== (b[1] > y) && x < (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]) + a[0]) r = !r;
-    }
-    return r;
-  }
-
-  const G = RG.GEOM = {
-    body: spline([[-228, -95], [-196, -190], [-100, -236], [40, -246], [160, -226], [236, -156],
-      [254, -74], [216, -14], [60, -4], [-110, -4], [-208, -20]], 8),
-    ruff: { x: -196, y: -124, rx: 84, ry: 90 },
-    bellyBody: { x: 8, y: -102, rx: 246, ry: 100 },
-    belly: { x: 24, y: -98, rx: 194, ry: 80 },
-    spline, inside
-  };
-
-  // 侧身毛流：沿着背部弧线从肩到臀，越靠上、越靠尾越往下弯
-  function flankFlow(x, y) {
-    const top = U.clamp01((-y - 60) / 180), k = U.clamp01((x + 140) / 380);
-    return U.lerp(-0.10, 0.75, k * k) * (0.35 + 0.65 * top) + 0.04;
-  }
-
-  function tuft(x, y, flowAngle, o) {
-    const up = Math.random() < 0.72 ? -1 : 1; // 炸毛多数往上翘
-    return {
-      x, y,
-      fa: flowAngle, fx: Math.cos(flowAngle), fy: Math.sin(flowAngle),
-      ma: flowAngle + up * U.rand(0.75, 2.1),  // 打结时乱指的方向
-      len: U.rand(38, 50) * (o.len || 1), wid: U.rand(6.5, 8.5) * (o.wid || 1),
-      n: 3 + ((Math.random() * 3) | 0),
-      curl: U.rand(0.25, 0.6) * (Math.random() < 0.5 ? -1 : 1),
-      tone: o.tone || 0, seed: Math.random() * 100, edge: !!o.edge,
-      g: 0,      // 梳顺程度 0..1
-      br: 0,     // 逆毛炸起（会自己慢慢落下）
-      press: 0,  // 被梳子压陷
-      shine: 0,  // 刚被梳过的流光
-      got: 0     // 本笔已获得的梳顺量
-    };
-  }
-
-  function grid(step, x0, y0, x1, y1, ok, make) {
-    const out = [];
-    let row = 0;
-    for (let y = y0; y <= y1; y += step * 0.84, row++)
-      for (let x = x0 + (row % 2) * step * 0.5; x <= x1; x += step) {
-        const px = x + U.rand(-5, 5), py = y + U.rand(-5, 5);
-        if (ok(px, py)) out.push(make(px, py));
-      }
-    return out;
-  }
-
-  const inEllipse = (e, x, y, k) =>
-    ((x - e.x) / (e.rx * k)) ** 2 + ((y - e.y) / (e.ry * k)) ** 2 < 1;
-
-  function makeFlank() {
-    const hidden = (x, y) => inEllipse(G.ruff, x, y, 0.95) || (x < -92 && y < -165) || x < -165;
-    const tone = y => U.clamp01((-y - 70) / 170);
-    const list = grid(37, -170, -222, 250, -28,
-      (x, y) => inside(G.body, x, y) && inside(G.body, x + 14, y) && inside(G.body, x, y - 12) && !hidden(x, y),
-      (x, y) => tuft(x, y, flankFlow(x, y), { tone: tone(y) }));
-    // 轮廓边缘的毛簇：决定剪影是“炸的”还是“顺的”
-    let last = null;
-    for (const p of G.body) {
-      if (p[0] < -80 || p[1] > -40) continue;
-      if (last && Math.hypot(p[0] - last[0], p[1] - last[1]) < 31) continue;
-      last = p;
-      const f = flankFlow(p[0], p[1]) + (p[0] > 200 ? 0.55 : 0);
-      const t = tuft(p[0] - 5, p[1] + 7, f, { tone: tone(p[1]), edge: true, len: 0.95 });
-      t.ma = f - U.rand(0.7, 1.7); // 边缘的乱毛一律朝外炸
-      list.push(t);
-    }
-    return list.sort((a, b) => (b.edge - a.edge) || (b.x - a.x));
-  }
-
-  function makeRuff() {
-    const e = G.ruff;
-    return grid(33, e.x - e.rx, e.y - e.ry, e.x + e.rx, e.y + e.ry,
-      (x, y) => inEllipse(e, x, y, 0.98),
-      (x, y) => tuft(x, y, Math.PI / 2 - (x - e.x) / e.rx * 0.5, { len: 1.08, wid: 1.05, tone: -1 }))
-      .sort((a, b) => b.y - a.y);
-  }
-
-  function makeBelly() {
-    const e = G.belly;
-    return grid(36, e.x - e.rx, e.y - e.ry, e.x + e.rx, e.y + e.ry,
-      (x, y) => inEllipse(e, x, y, 1),
-      (x, y) => tuft(x, y, (y - e.y) / e.ry * 0.28 * U.clamp01((x + 60) / 200), { len: 0.98, tone: -1 }))
-      .sort((a, b) => b.x - a.x);
-  }
+  const U = RG.U, V = RG.V, R = RG.Rig;
 
   RG.ZONES = ['right', 'left', 'ruff', 'belly'];
   RG.ZONE_NAMES = { right: '右侧身', left: '左侧身', ruff: '大围脖', belly: '软肚皮' };
+  // 每个区域在哪些姿态下应当可刷；毛簇必须在所列的每个姿态里都真的看得见
+  RG.ZONE_POSES = {
+    right: [{ turn: -1 }], left: [{ turn: 1 }],
+    ruff: [{ turn: -1, up: 1 }, { turn: 1, up: 1 }],
+    belly: [{ turn: -1, bellyT: 1 }, { turn: 1, bellyT: 1 }]
+  };
+
+  function zoneOf(p, n) {
+    if (n[1] < -0.42 && p[0] > -1.75 && p[0] < 1.9) return 'belly';
+    if (p[0] < -1.3 && n[1] < 0.75) return 'ruff';
+    if (Math.abs(p[2]) < 0.1 || p[0] < -1.3) return null;
+    return p[2] > 0 ? 'right' : 'left';
+  }
+
+  // 任意表面点的毛流方向（切向单位向量）。装饰毛也用它，保证整只猫毛流一致
+  RG.furFlow = function (p, n, zone) {
+    const drop = U.smooth(U.clamp01((p[0] - 0.4) / 2.0));
+    const want = zone === 'ruff' ? [-0.12, -1, p[2] * 0.25] : zone === 'belly' ? [1, 0, 0] : [1, -0.12 - 0.85 * drop, 0];
+    return V.tangent(want, n) || V.tangent([0, -1, 0.01], n);
+  };
+
+  // 斐波那契球面方向投到躯干表面，再按最小间距筛选：分布均匀、每次加载一致
+  RG.scatter = function (count, gap, jitter) {
+    const from = [0.12, 1.18, 0], out = [];
+    for (let i = 0; i < count; i++) {
+      const y = 1 - (i + 0.5) / count * 2, r = Math.sqrt(1 - y * y), a = i * 2.399963;
+      const d = V.norm([Math.cos(a) * r * 2.5, y * 1.12, Math.sin(a) * r * 1.12]);
+      if (jitter) { d[0] += (U.hash(i) - 0.5) * jitter; d[1] += (U.hash(i + 9e3) - 0.5) * jitter; d[2] += (U.hash(i + 5e4) - 0.5) * jitter; }
+      const p = R.surface(R.TORSO, from, V.norm(d));
+      if (gap && out.some(q => V.dist(q.p, p) < gap)) continue;
+      out.push({ p, n: R.normalAt(R.TORSO, p) });
+    }
+    return out;
+  };
+
+  // 毛簇布局只算一次；每局只换状态
+  let layout = null;
+  function makeLayout() {
+    const poses = {};
+    // 头会上下左右拱，取几个偏移都看得见才算数：不留“看得见却刷不到”的死角
+    for (const id of RG.ZONES) poses[id] = [].concat(...RG.ZONE_POSES[id].map(o => [[0, 0], [0, 16], [-16, 6], [16, 6]].map(([x, y]) =>
+      R.solvePose(Object.assign({}, R.REST, o, { ox: { x }, oy: { x: y }, yaw: { x: o.turn * 0.44 }, pitch: { x: o.up ? -0.42 : 0 } })))));
+    const open = (pose, p, tol) => {
+      const q = R.project(RG.M.point(pose.torso, p)), h = R.pick(pose, q[0], q[1]);
+      return h && h.part === 'torso' && V.dist(h.local, p) < tol && h.cos > 0.27;
+    };
+    // 毛簇本身看得见，而且沿毛流前后都留得出下笔的空间（不紧贴腿和头）
+    const seen = (pose, s, f) => open(pose, s.p, 0.12) && open(pose, V.add(s.p, f, 0.2), 0.2) && open(pose, V.add(s.p, f, -0.2), 0.2);
+    const L = { right: [], left: [], ruff: [], belly: [] };
+    for (const s of RG.scatter(1800, 0.262)) {
+      const id = zoneOf(s.p, s.n);
+      if (!id) continue;
+      const f = RG.furFlow(s.p, s.n, id);
+      if (poses[id].every(pose => seen(pose, s, f))) L[id].push({ p: s.p, n: s.n, f });
+    }
+    return L;
+  }
 
   RG.makeZones = function () {
-    const z = { right: makeFlank(), left: makeFlank(), ruff: makeRuff(), belly: makeBelly() };
+    layout = layout || makeLayout();
     const out = {};
-    for (const id of RG.ZONES) out[id] = { id, tufts: z[id], done: false };
+    for (const id of RG.ZONES) out[id] = {
+      id, done: false,
+      tufts: layout[id].map(s => ({
+        p: s.p, n: s.n, f: s.f, zone: id,
+        g: 0,      // 梳顺程度 0..1
+        br: 0,     // 逆毛炸起（会自己慢慢落下）
+        press: 0,  // 被梳子压陷
+        shine: 0,  // 刚被梳过的流光
+        got: 0     // 本笔已获得的梳顺量
+      }))
+    };
     return out;
   };
 

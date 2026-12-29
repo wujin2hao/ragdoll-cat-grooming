@@ -2,10 +2,42 @@
 (function (RG) {
   'use strict';
   const $ = id => document.getElementById(id), body = document.body, C = RG.CFG;
-  const cv = $('stage');
   const audio = new RG.Audio(), game = new RG.Game(audio);
-  const view = new RG.Renderer(cv, () => document.createElement('canvas'));
   RG.game = game; // 方便在控制台调参：RG.CFG / RG.game
+
+  // ── WebGL 生命周期 ────────────────────────────
+  // paused：没有可用画面时逻辑与计时都停住。旧 renderer 丢弃后，它的监听与回调全部失效
+  let view = null, paused = true, giveUp = 0;
+  // 停：结算抬手、清按键、掐断持续音并挂起音频，底层界面不可操作。续：页面可见才恢复声音，静音设置不变
+  function pause(on) {
+    if (on && !paused) { game.releaseAll(); keyEls.Space.classList.remove('on'); audio.hush(); }
+    paused = on;
+    for (const el of document.querySelectorAll('.top, .keys, #start, #result')) el.inert = on;
+    audio.sleep(on || document.hidden);
+  }
+  function veil(title, text, retry) {
+    $('veil').hidden = !title; if (!title) return;
+    $('veil-title').textContent = title; $('veil-text').textContent = text; $('veil-retry').hidden = !retry; if (retry) $('veil-retry').focus();
+  }
+  function boot() {
+    clearTimeout(giveUp);
+    if (view) { // 上下文救不回来时换一块新画布；本局进度在 game 里，不受影响
+      const old = view; old.dispose();
+      const cv = document.createElement('canvas'); cv.id = 'stage'; cv.setAttribute('aria-label', old.cv.getAttribute('aria-label')); old.cv.replaceWith(cv); view = null;
+    }
+    try {
+      view = RG.view = new RG.Renderer($('stage'), {
+        lost() { pause(true); veil('画面恢复中…', '显卡暂时断开了，本局进度已保留', false); clearTimeout(giveUp); giveUp = setTimeout(() => veil('画面没能自动恢复', '点一下重新连接，本局进度还在', true), 5000); },
+        restored() { clearTimeout(giveUp); pause(false); veil(); }
+      });
+      view.cv.addEventListener('pointerdown', down); view.cv.addEventListener('contextmenu', e => e.preventDefault());
+      fit(); view.warmup(); pause(false); veil();
+    } catch (e) {
+      pause(true);
+      veil('这里没能打开 3D 画面', '游戏需要 WebGL 2。请在浏览器设置里开启“硬件加速”，或换用新版 Chrome / Edge / Firefox，然后重试', true);
+    }
+  }
+  const fit = () => view && view.resize(innerWidth, innerHeight, devicePixelRatio);
 
   // ── HUD 节点 ──────────────────────────────────
   const zoneEls = {};
@@ -21,9 +53,9 @@
   document.querySelectorAll('[data-key]').forEach(e => (keyEls[e.dataset.key] = e));
 
   // ── 流程 ──────────────────────────────────────
-  let shown = false;
+  let shown = false, shots = 0; // shots：失败后已拍好的发型照张数
   function begin() { audio.unlock(); $('start').hidden = true; hideResult(); game.start(); }
-  function hideResult() { $('result').hidden = true; shown = false; }
+  function hideResult() { $('result').hidden = true; $('result').classList.remove('prep'); shown = false; shots = 0; }
   function setMode(m) {
     audio.unlock();
     if (game.mode === m && game.state !== 'menu') return;
@@ -39,7 +71,7 @@
   }
 
   function onClick(id, fn) {
-    $(id).addEventListener('click', e => { e.currentTarget.blur(); fn(); }); // 失焦，避免 Space 误触按钮
+    $(id).addEventListener('click', e => { e.currentTarget.blur(); if (!paused || id === 'veil-retry') fn(); }); // 失焦，避免 Space 误触按钮
   }
   onClick('go', begin); onClick('again', begin); onClick('restart', begin);
   onClick('mute', toggleMute);
@@ -47,12 +79,13 @@
   onClick('turn', () => game.turnCat()); onClick('mess', () => game.messAll());
 
   // ── 鼠标 ──────────────────────────────────────
-  const move = e => game.pointer(...view.toWorld(e.clientX, e.clientY));
-  cv.addEventListener('pointerdown', e => {
+  const move = e => { if (view) game.pointer(...view.toWorld(e.clientX, e.clientY)); };
+  function down(e) {
+    if (paused) return;
     audio.unlock();
     if (e.button !== 0 || !e.isPrimary) return;
     e.preventDefault(); move(e); game.press();
-  });
+  }
   addEventListener('pointermove', e => {
     if (!e.isPrimary) return;
     move(e);
@@ -64,12 +97,12 @@
   addEventListener('pointerup', e => { if (e.isPrimary && e.button === 0) { move(e); game.release(); } });
   addEventListener('pointercancel', () => game.release());
   document.documentElement.addEventListener('mouseleave', () => game.release());
-  cv.addEventListener('contextmenu', e => e.preventDefault());
+  onClick('veil-retry', boot);
 
   // ── 键盘：用 e.code，中文输入法开着也能玩 ───────
   const DIRKEY = { KeyW: 'W', KeyA: 'A', KeyS: 'S', KeyD: 'D' };
   addEventListener('keydown', e => {
-    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (paused || e.ctrlKey || e.metaKey || e.altKey) return; // 没有画面时只有“重试”按钮可用
     const onButton = e.target.tagName === 'BUTTON';
     if (e.code === 'Space') {
       if (onButton && game.state !== 'play') return; // 键盘用户仍可用空格点按钮
@@ -90,7 +123,7 @@
     else if (DIRKEY[e.code]) game.key(DIRKEY[e.code], false);
   });
   addEventListener('blur', () => { game.releaseAll(); keyEls.Space.classList.remove('on'); });
-  document.addEventListener('visibilitychange', () => { if (document.hidden) game.releaseAll(); audio.sleep(document.hidden); });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) game.releaseAll(); audio.sleep(document.hidden || paused); });
 
   // ── 新手提示：只在卡住时说一句，不剧透该挠哪边 ──
   const seen = {};
@@ -114,6 +147,7 @@
   function hud() {
     const cat = game.cat, p = cat.patience / C.patience.max;
     body.dataset.state = game.state;
+    const tr = cat.tr; body.dataset.pose = tr && tr.phase === 'move' ? tr.to.pose : cat.pose; // 抬头时 HUD 收窄，让出耳朵
     $('patience-fill').style.transform = 'scaleX(' + p.toFixed(3) + ')';
     $('patience').className = 'patience' + (p < 0.28 ? ' low' : p < 0.55 ? ' mid' : '');
     const total = game.total();
@@ -151,20 +185,27 @@
       dt.textContent = k; dd.textContent = v; d.append(dt, dd); return d;
     }));
     el.hidden = false;
-    if (!r.win) { view.portrait($('photo-r'), game.cat, -1, devicePixelRatio); view.portrait($('photo-l'), game.cat, 1, devicePixelRatio); }
+  }
+  // 两张照片分两帧拍，结算卡先隐身排版（照片要按真实尺寸拍），拍齐了再一起亮出来
+  function shoot() {
+    const el = $('result');
+    if (!shots) { el.className = 'card result lose prep'; el.hidden = false; }
+    view.portrait(game, $(shots ? 'photo-l' : 'photo-r'), shots ? 1 : -1); shots++;
   }
 
   // ── 主循环 ────────────────────────────────────
-  const fit = () => view.resize(innerWidth, innerHeight, devicePixelRatio);
-  addEventListener('resize', fit); fit();
+  addEventListener('resize', fit); boot();
   let last = performance.now();
   function frame(now) {
     const dt = Math.min(0.05, Math.max(0.001, (now - last) / 1000)); last = now;
+    requestAnimationFrame(frame);
+    if (paused) return;
     const n = Math.ceil(dt / 0.0175); // 掉帧时拆小步，手感不变
     for (let i = 0; i < n; i++) game.update(dt / n);
-    view.render(game); hud(); coach(dt);
-    if (game.resultReady && !shown) showResult();
-    requestAnimationFrame(frame);
+    const due = game.resultReady && !shown, photo = due && !game.result.win && shots < 2;
+    if (photo) shoot();
+    view.render(game, dt, photo); hud(); coach(dt);
+    if (due && (game.result.win || shots === 2)) showResult();
   }
   requestAnimationFrame(frame);
 })(globalThis.RG);
